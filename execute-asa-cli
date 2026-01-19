@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+import argparse
+import os.path
+from time import sleep
+
+from scc_firewall_manager_sdk import ApiClient, Configuration, \
+    CommandLineInterfaceApi, TransactionsApi, CliCommandInput, CdoTransaction, \
+    CdoCliResultPage
+
+
+def parse_device_uids(value: str) -> list[str]:
+    parts = [part.strip() for part in value.split(",")]
+    return [part for part in parts if part]
+
+
+def get_cli_to_execute(file_path: str) -> str:
+    if os.path.exists(file_path):
+        with open(file_path, "r") as f:
+            return f.read()
+    else:
+        return file_path
+
+
+def build_api_client(api_token: str, region: str) -> ApiClient:
+    return ApiClient(
+        Configuration(
+            host=f"https://api.{region}.security.cisco.com/firewall",
+            access_token=api_token,
+        )
+    )
+
+
+def execute_asa_cli(api_client: ApiClient, device_uids: list[str],
+    commands: str) -> None:
+    cmdline_interface_api = CommandLineInterfaceApi(api_client=api_client)
+    transaction_api = TransactionsApi(api_client=api_client)
+    transaction: CdoTransaction = cmdline_interface_api.execute_cli_command(
+        CliCommandInput(device_uids=device_uids, script=commands))
+    print("Executing CLI command")
+    while transaction.cdo_transaction_status != 'DONE' and transaction.cdo_transaction_status != 'ERROR':
+        sleep(3)
+        transaction = transaction_api.get_transaction(
+            transaction_uid=transaction.transaction_uid)
+        print(f"Transaction status: {transaction.cdo_transaction_status}")
+
+    cmdline_result_page: CdoCliResultPage = cmdline_interface_api.get_cli_results(
+        q=f"executionUid:{transaction.entity_uid}")
+    for item in cmdline_result_page.items:
+        print("*******")
+        print(item.result)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Execute ASA CLI tasks for a list of device UIDs."
+    )
+    parser.add_argument(
+        "device_uids",
+        help="Comma-separated list of device UIDs (e.g. uid1,uid2,uid3).",
+    )
+    parser.add_argument(
+        "api_token",
+        help="API token for authentication.",
+    )
+    parser.add_argument(
+        "region",
+        choices=["int", "apj", "au", "in", "uae", "us", "eu"],
+        help="SCC Firewall Manager region (one of: int, apj, au, in, uae, us, eu).",
+    )
+    parser.add_argument(
+        "cli",
+        help="Path to a newline-separated file containing ASA CLI commands, or a single command.",
+    )
+    args = parser.parse_args()
+
+    device_uids = parse_device_uids(args.device_uids)
+    api_client = build_api_client(args.api_token, args.region)
+    cli_commands = get_cli_to_execute(args.cli)
+    execute_asa_cli(api_client=api_client, device_uids=device_uids, commands=cli_commands)
+
+if __name__ == "__main__":
+    raise SystemExit(main())
